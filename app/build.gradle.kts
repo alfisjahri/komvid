@@ -14,8 +14,8 @@ android {
         applicationId = "com.nade.komvid"
         minSdk = 24
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.1.1"
+        versionCode = 5
+        versionName = "0.1.2"
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
@@ -42,6 +42,12 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    lint {
+        // Media3 Transformer APIs are @UnstableApi by design and used
+        // deliberately throughout VideoTranscoder; the opt-in lint check
+        // does not honor @OptIn for this marker and flags every call site.
+        disable += "UnsafeOptInUsageError"
     }
 }
 

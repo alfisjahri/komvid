@@ -55,16 +55,37 @@ class VideoCompressorService : Service() {
         val requestedTrimStartMs = intent.getLongExtra(EXTRA_TRIM_START_MS, -1L)
         val requestedTrimEndMs = intent.getLongExtra(EXTRA_TRIM_END_MS, -1L)
 
+        // mediaProcessing FGS type only exists on API 35+; below that start
+        // untyped (manifest type applies). Wrapped in try: some ROMs throw
+        // here, and that used to force-close the app at execution time.
         val notification = buildNotification(0, "Mempersiapkan mesin kompresi...")
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
-        } else {
-            startForeground(NOTIF_ID, notification)
+        try {
+            when {
+                Build.VERSION.SDK_INT >= 35 ->
+                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+                Build.VERSION.SDK_INT == 34 ->
+                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                else -> startForeground(NOTIF_ID, notification)
+            }
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            runCatching { startForeground(NOTIF_ID, notification) }
+                .onFailure {
+                    CompressorState.reportError(
+                        "ForegroundServiceError: ${it.localizedMessage ?: "Gagal memulai layanan kompresi."}"
+                    )
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
         }
 
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Komvid::CompressWakelock")
-        wakeLock.acquire(30 * 60 * 1000L)
+        val wakeLock = try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Komvid::CompressWakelock")
+                .apply { acquire(30 * 60 * 1000L) }
+        } catch (_: Throwable) {
+            null
+        }
 
         transcodeJob?.cancel()
         transcodeJob = serviceScope.launch {
@@ -111,22 +132,53 @@ class VideoCompressorService : Service() {
 
                 CompressorState.targetProfile.value = "${formatResolutionLabel(targetShortSide)} · ${estimate.codecTag}"
 
-                val isPortrait = metadata.height > metadata.width
-                var targetHeightAbs = if (isPortrait) {
-                    (metadata.height * (targetShortSide.toFloat() / metadata.width)).toInt()
+                // metadata width/height are already display-oriented
+                // (rotation applied in VideoAnalyzer); Media3 applies the
+                // rotation metadata itself, so dimensions here stay in
+                // display space and are not swapped again.
+                val frameRateCap = if (metadata.frameRate > 30) 30 else 0
+                var outputSize = computeOutputSize(metadata.width, metadata.height, targetShortSide)
+                var effectiveMimeType = mimeType
+                var effectiveBitrateBps = targetBitrateBps
+                val validation = analyzer.validateEncoder(
+                    mimeType, outputSize, frameRateCap, targetBitrateBps
+                )
+                if (validation.supported) {
+                    outputSize = validation.alignedSize
+                    effectiveBitrateBps = validation.clampedBitrateBps
                 } else {
-                    targetShortSide
+                    // Requested codec cannot handle this size/rate on this
+                    // device; try the other codec before starting.
+                    val otherMimeType = if (mimeType == MIME_HEVC) MIME_AVC else MIME_HEVC
+                    val otherBitrateBps = adjustedBitrateBps(targetBitrateBps, mimeType, otherMimeType)
+                    val otherValidation = analyzer.validateEncoder(
+                        otherMimeType, outputSize, frameRateCap, otherBitrateBps
+                    )
+                    if (otherValidation.supported) {
+                        effectiveMimeType = otherMimeType
+                        outputSize = otherValidation.alignedSize
+                        effectiveBitrateBps = otherValidation.clampedBitrateBps
+                    } else {
+                        // Neither encoder advertises support; still attempt
+                        // with aligned dims + clamped bitrate and let the
+                        // transcoder fallback chain decide, rather than
+                        // refusing outright.
+                        outputSize = validation.alignedSize
+                        effectiveBitrateBps = validation.clampedBitrateBps
+                    }
                 }
-                if (targetHeightAbs % 2 != 0) targetHeightAbs += 1
 
                 val startTimeMs = System.currentTimeMillis()
 
                 when (
                     val result = transcoder.startTranscode(
                         videoUri = uri,
-                        mimeType = mimeType,
-                        targetBitrateBps = targetBitrateBps,
-                        targetHeightAbs = targetHeightAbs,
+                        mimeType = effectiveMimeType,
+                        targetBitrateBps = effectiveBitrateBps,
+                        outputSize = outputSize,
+                        sourceWidth = metadata.width,
+                        sourceHeight = metadata.height,
+                        frameRateCap = frameRateCap,
                         muteAudio = muteAudio,
                         trimStartMs = effectiveTrimStartMs,
                         trimEndMs = effectiveTrimEndMs
@@ -158,15 +210,15 @@ class VideoCompressorService : Service() {
                 }
             } catch (_: CancellationException) {
                 updateNotification(0, "Kompresi dibatalkan.")
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 CompressorState.reportError(
                     "${e.javaClass.simpleName}: ${e.localizedMessage ?: "Terjadi kesalahan saat memproses video."}"
                 )
                 updateNotification(0, "Error: ${e.localizedMessage}")
             } finally {
                 CompressorState.isCompressing.value = false
-                if (wakeLock.isHeld) wakeLock.release()
-                stopForeground(STOP_FOREGROUND_DETACH)
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+                runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
                 stopSelf()
             }
         }
@@ -179,6 +231,12 @@ class VideoCompressorService : Service() {
         CompressorState.reset()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 mediaProcessing FGS time limit reached: stop cleanly
+        // instead of being killed mid-export.
+        cancelCompression()
     }
 
     override fun onDestroy() {

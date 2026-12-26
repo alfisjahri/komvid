@@ -3,6 +3,8 @@ package com.nade.komvid
 import android.content.Context
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -167,7 +169,8 @@ data class VideoMetadata(
     val durationSec: Long,
     val bitRateBps: Long,
     val sizeBytes: Long,
-    val durationMs: Long = durationSec * 1000L
+    val durationMs: Long = durationSec * 1000L,
+    val frameRate: Int = 0
 ) {
     fun formattedDuration(): String = formatDurationCompact(durationMs)
 
@@ -228,6 +231,9 @@ class VideoAnalyzer(private val context: Context) {
             val trueHeight = if (r == 90 || r == 270) w else h
 
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            var frameRate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                ?.toFloatOrNull()?.let { kotlin.math.round(it).toInt() } ?: 0
+            if (frameRate <= 0) frameRate = readFrameRateWithExtractor(videoUri)
             var bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
 
             if (bitrate <= 0L && durationMs > 0L && sizeBytes > 0L) {
@@ -247,11 +253,12 @@ class VideoAnalyzer(private val context: Context) {
                         durationSec = durationMs / 1000L,
                         bitRateBps = bitrate,
                         sizeBytes = sizeBytes,
-                        durationMs = durationMs
+                        durationMs = durationMs,
+                        frameRate = frameRate
                     )
                 )
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             e.printStackTrace()
             VideoMetadataResult(
                 metadata = null,
@@ -353,5 +360,73 @@ class VideoAnalyzer(private val context: Context) {
             compressionPercentage = percentage,
             trimmedDurationMs = effectiveDurationMs
         )
+    }
+
+    private fun readFrameRateWithExtractor(videoUri: Uri): Int {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, videoUri, null)
+            var fps = 0
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    fps = format.getInteger(MediaFormat.KEY_FRAME_RATE)
+                    break
+                }
+            }
+            fps
+        } catch (_: Throwable) {
+            0
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    data class EncoderValidation(
+        val supported: Boolean,
+        val encoderName: String?,
+        val clampedBitrateBps: Int,
+        val alignedSize: OutputSize
+    )
+
+    /**
+     * Validate that a hardware encoder for [mimeType] can actually handle
+     * [size] at [frameRate] (0 = assume 30) and clamp the bitrate into the
+     * encoder's advertised range. Dimensions are aligned down to the
+     * encoder's width/height alignment. Codec existence alone (the old
+     * check) is not enough on entry MediaTek parts: configure() with an
+     * unsupported size/rate can crash natively instead of erroring.
+     */
+    fun validateEncoder(
+        mimeType: String,
+        size: OutputSize,
+        frameRate: Int,
+        bitrateBps: Int
+    ): EncoderValidation {
+        val fps = if (frameRate > 0) frameRate else 30
+        var best: EncoderValidation? = null
+        val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        for (codecInfo in codecList.codecInfos) {
+            if (!isHardwareEncoder(codecInfo)) continue
+            if (codecInfo.supportedTypes.none { it.equals(mimeType, ignoreCase = true) }) continue
+            val caps = runCatching { codecInfo.getCapabilitiesForType(mimeType).videoCapabilities }
+                .getOrNull() ?: continue
+            val aligned = OutputSize(
+                width = alignDown(size.width, caps.widthAlignment.coerceIn(2, 16)),
+                height = alignDown(size.height, caps.heightAlignment.coerceIn(2, 16))
+            )
+            val clamped = bitrateBps.coerceIn(
+                caps.bitrateRange.lower.coerceAtLeast(1),
+                caps.bitrateRange.upper.coerceAtLeast(1)
+            )
+            val supported = runCatching {
+                caps.areSizeAndRateSupported(aligned.width, aligned.height, fps.toDouble())
+            }.getOrDefault(false)
+            val candidate = EncoderValidation(supported, codecInfo.name, clamped, aligned)
+            if (supported) return candidate
+            if (best == null) best = candidate
+        }
+        return best ?: EncoderValidation(false, null, bitrateBps, size)
     }
 }

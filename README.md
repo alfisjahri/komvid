@@ -2,7 +2,7 @@
 
 ![Android](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.1.1-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-0.1.2-blue?style=flat-square)
 ![Status](https://img.shields.io/badge/Status-Stable-success?style=flat-square)
 
 **Komvid** adalah aplikasi kompresi video Android super efisien yang dirancang khusus untuk memaksimalkan **Hardware Encoder (SoC/GPU)** bawaan HP. Menggunakan **Google Media3 Transformer**, Komvid menghasilkan kompresi video ultra cepat, hemat baterai, dan beroperasi penuh di latar belakang secara aman.
@@ -13,7 +13,7 @@
 
 ---
 
-## 🔥 Fitur Unggulan v0.1.1
+## 🔥 Fitur Unggulan v0.1.2
 
 * ✂️ **Trimming (Baru):** Potong durasi video sebelum dikompres dengan range slider — atur titik awal dan akhir, estimasi ukuran mengikuti durasi hasil trim.
 * 🎞️ **Codec Selector H.264 / H.265 (Baru):** Pilih codec encoder hardware. Opsi yang tidak didukung SoC HP otomatis di-disable dengan keterangan.
@@ -29,6 +29,19 @@
 * ⏳ **Real-Time ETA & Progress:** Estimasi waktu tersisa dan persentase progress terpusat dengan indikator visual modern.
 * 📁 **Direct MediaStore Export:** Otomatis menyimpan hasil kompresi di folder `Movies/Komvid` dan langsung muncul di Galeri HP.
 * 📦 **Super Lightweight APK:** Ukuran APK Release hanya **~1,5 MB** berkat optimasi R8 Code & Resource Shrinking.
+
+---
+
+## 🛠 Changelog v0.1.2 (26 Desember 2026)
+
+Update perbaikan stabilitas (bugfix), tanpa fitur baru:
+
+* 🐛 **Perbaikan kompatibilitas Android 14:** tipe *foreground service* kini dipilih per versi Android — fitur API 35 (`mediaProcessing`) tidak lagi dipanggil di Android 14, yang di kode lama bisa memicu *force close* saat kompresi dimulai (sesuai laporan pengguna Infinix Hot 50 Pro).
+* 🔁 **Mitigasi crash encoder (laporan Tecno Pova 5 Pro, Android 13):** kemampuan encoder dicek sebelum mulai; kalau codec pilihan gagal, Komvid mencoba codec lain lalu mode aman *software* H.264 (bisa lebih lambat), dan masuk *safe mode* otomatis pada run berikutnya bila sempat crash.
+* 📐 **Resolusi sama lebih ringan:** tahap ubah skala dilewati bila resolusi target sama dengan video asli (sebelumnya error di sebagian HP, mis. Redmi 7A).
+* 🎞️ **Batas 30 FPS:** video 60 fps dibatasi ke maksimal 30 fps demi stabilitas encoder.
+* ⚠️ **Pengguna v0.1.1 wajib uninstall sekali** sebelum install v0.1.2 karena tanda tangan berpindah dari kunci debug ke keystore resmi (kalau tidak, Android menampilkan "Aplikasi tidak terinstal"). Video hasil kompresi di galeri (`Movies/Komvid`) tetap aman; yang hilang hanya data/setting aplikasi. Update setelah v0.1.2 bisa langsung timpa.
+* ℹ️ **Status pengujian:** baru teruji langsung di 1 perangkat (Redmi 7A) oleh pengembang. Belum teruji langsung di perangkat Android 13/14 maupun MediaTek/Mali-G57, termasuk Pova 5 Pro dan Hot 50 Pro — laporan hasil tes dari pengguna HP tersebut sangat membantu.
 
 ---
 

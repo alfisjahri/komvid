@@ -8,6 +8,8 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <!-- Fallback FGS type for Android 14, where mediaProcessing does not exist yet -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" android:maxSdkVersion="34" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
@@ -33,7 +35,7 @@
 
         <service
             android:name=".VideoCompressorService"
-            android:foregroundServiceType="mediaProcessing"
+            android:foregroundServiceType="mediaProcessing|dataSync"
             android:exported="false" />
 
     </application>
